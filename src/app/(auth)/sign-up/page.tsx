@@ -31,8 +31,7 @@ export default async function SignUpPage({
 
         <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">Sign-up is closed</h1>
         <p className="mt-2 text-sm text-zinc-500">
-          Tasque is invite-only while it is being tested. If you have an invite link, open it to create your
-          account.
+          Tasque is invite only. If you have an invite link, open it to create your account.
         </p>
 
         <p className="mt-6 text-center text-sm text-zinc-500">

@@ -9,6 +9,7 @@ import { db } from "@/db";
 import { comments, emailVerifications, projectMembers, projects, sections, tasks, users } from "@/db/schema";
 import { hashPassword, requireUser, startSession, endSession, verifyPassword } from "@/lib/auth";
 import { sendVerificationCode } from "@/lib/mail";
+import { isValidInvite } from "@/lib/invite";
 import { assertMember, assertOwner, assertTaskMember, getProjectRole } from "@/lib/access";
 import { dateSchema, getOptional, getString, nameSchema, uuidSchema } from "@/lib/form";
 
@@ -49,6 +50,10 @@ function backToProject(projectId: string, message: string): never {
 // ---------- Accounts ----------
 
 export async function signUp(_prev: AuthState, formData: FormData): Promise<AuthState> {
+  if (!isValidInvite(getString(formData, "invite"))) {
+    return { error: "Sign-up is invite-only right now. Use your invite link to create an account." };
+  }
+
   const parsed = signUpSchema.safeParse({
     name: getString(formData, "name"),
     email: getString(formData, "email").toLowerCase(),

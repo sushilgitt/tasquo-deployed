@@ -7,12 +7,14 @@ import type { AuthState } from "@/app/actions";
 type Props = {
   mode: "sign-in" | "sign-up";
   action: (prev: AuthState, formData: FormData) => Promise<AuthState>;
+  // Extra values sent with the form, such as the invite token on sign-up.
+  hiddenFields?: Record<string, string>;
 };
 
 const inputClass =
   "w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm outline-none transition placeholder:text-zinc-400 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10";
 
-export function AuthForm({ mode, action }: Props) {
+export function AuthForm({ mode, action, hiddenFields }: Props) {
   const [state, formAction, pending] = useActionState(action, {});
   const isSignUp = mode === "sign-up";
 
@@ -33,6 +35,9 @@ export function AuthForm({ mode, action }: Props) {
       </p>
 
       <form action={formAction} className="mt-6 space-y-4">
+        {Object.entries(hiddenFields ?? {}).map(([name, value]) => (
+          <input key={name} type="hidden" name={name} value={value} />
+        ))}
         {isSignUp && (
           <label className="grid gap-1.5">
             <span className="text-sm font-medium text-zinc-700">Full name</span>

@@ -1,20 +1,30 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
+import { and, eq, gt, isNull } from "drizzle-orm";
+import { db } from "@/db";
+import { invites } from "@/db/schema";
 
-// Sign-up is invite-only while the app is being tested.
-//   SIGNUP_INVITE_TOKEN unset  -> sign-up is closed for everyone.
-//   SIGNUP_INVITE_TOKEN set    -> sign-up works only with a link like /sign-up?invite=<token>.
-// The server checks the token on every sign-up, not just on the page.
+// Sign-up is invite-only. Each invite is a random token that is shown once when it is
+// created; the database stores only its SHA-256 hash.
 
-export function isSignupOpen(): boolean {
-  return Boolean(process.env.SIGNUP_INVITE_TOKEN);
+export function hashInviteToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
 }
 
-export function isValidInvite(token: string | null | undefined): boolean {
-  const expected = process.env.SIGNUP_INVITE_TOKEN;
-  if (!expected || !token) return false;
+/** Returns the invite if the token is unused and not expired, otherwise null. */
+export async function findUsableInvite(token: string) {
+  if (!token || token.length > 200) return null;
 
-  // Constant-time comparison so the token can't be guessed by timing.
-  const a = Buffer.from(token);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
+  const [invite] = await db
+    .select({ id: invites.id, email: invites.email })
+    .from(invites)
+    .where(
+      and(
+        eq(invites.tokenHash, hashInviteToken(token)),
+        isNull(invites.usedAt),
+        gt(invites.expiresAt, new Date()),
+      ),
+    )
+    .limit(1);
+
+  return invite ?? null;
 }

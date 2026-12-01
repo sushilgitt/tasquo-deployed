@@ -2,7 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
-import { isValidInvite } from "@/lib/invite";
+import { findUsableInvite } from "@/lib/invite";
 import { signUp } from "@/app/actions";
 import { AuthForm } from "@/components/auth-form";
 
@@ -19,7 +19,7 @@ export default async function SignUpPage({
   const { invite } = await searchParams;
   const token = typeof invite === "string" ? invite : "";
 
-  if (!isValidInvite(token)) {
+  if (!(await findUsableInvite(token))) {
     return (
       <div className="w-full max-w-sm">
         <div className="mb-8 flex items-center gap-2">

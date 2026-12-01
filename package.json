@@ -11,7 +11,8 @@
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
-    "keep-alive": "node --env-file-if-exists=.env.local scripts/keep-alive.mjs"
+    "keep-alive": "node --env-file-if-exists=.env.local scripts/keep-alive.mjs",
+    "invite": "node --env-file-if-exists=.env.local scripts/invite.mjs"
   },
   "dependencies": {
     "dotenv": "^18.0.10",

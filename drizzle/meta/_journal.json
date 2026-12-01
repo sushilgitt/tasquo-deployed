@@ -29,6 +29,13 @@
       "when": 1796116754026,
       "tag": "0003_email_verification",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796123448941,
+      "tag": "0004_invites",
+      "breakpoints": true
     }
   ]
 }

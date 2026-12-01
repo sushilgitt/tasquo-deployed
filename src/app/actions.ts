@@ -3,13 +3,22 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { randomInt } from "node:crypto";
-import { and, eq, max, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, max, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { comments, emailVerifications, projectMembers, projects, sections, tasks, users } from "@/db/schema";
+import {
+  comments,
+  emailVerifications,
+  invites,
+  projectMembers,
+  projects,
+  sections,
+  tasks,
+  users,
+} from "@/db/schema";
 import { hashPassword, requireUser, startSession, endSession, verifyPassword } from "@/lib/auth";
 import { sendVerificationCode } from "@/lib/mail";
-import { isValidInvite } from "@/lib/invite";
+import { findUsableInvite } from "@/lib/invite";
 import { assertMember, assertOwner, assertTaskMember, getProjectRole } from "@/lib/access";
 import { dateSchema, getOptional, getString, nameSchema, uuidSchema } from "@/lib/form";
 
@@ -50,8 +59,9 @@ function backToProject(projectId: string, message: string): never {
 // ---------- Accounts ----------
 
 export async function signUp(_prev: AuthState, formData: FormData): Promise<AuthState> {
-  if (!isValidInvite(getString(formData, "invite"))) {
-    return { error: "Sign-up is invite-only right now. Use your invite link to create an account." };
+  const invite = await findUsableInvite(getString(formData, "invite"));
+  if (!invite) {
+    return { error: "This invite link is invalid, has expired, or has already been used." };
   }
 
   const parsed = signUpSchema.safeParse({
@@ -64,6 +74,9 @@ export async function signUp(_prev: AuthState, formData: FormData): Promise<Auth
   }
 
   const { name, email, password } = parsed.data;
+  if (invite.email && invite.email !== email) {
+    return { error: "This invite was sent to a different email address." };
+  }
   const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
   if (existing) return { error: "An account with this email already exists. Try signing in." };
 
@@ -78,7 +91,7 @@ export async function signUp(_prev: AuthState, formData: FormData): Promise<Auth
 
   // The account is created only after the code is entered on the next page.
   const passwordHash = await hashPassword(password);
-  const sent = await issueCode({ email, name, passwordHash });
+  const sent = await issueCode({ email, name, passwordHash, inviteId: invite.id });
   if (!sent.ok) return { error: sent.error };
 
   redirect(`/verify-email?email=${encodeURIComponent(email)}`);
@@ -96,6 +109,7 @@ async function issueCode(pending: {
   email: string;
   name: string;
   passwordHash: string;
+  inviteId: string | null;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
 
@@ -115,6 +129,7 @@ async function issueCode(pending: {
     attempts: 0,
     expiresAt: new Date(now.getTime() + CODE_MINUTES * 60 * 1000),
     lastSentAt: now,
+    inviteId: pending.inviteId,
   };
   await db
     .insert(emailVerifications)
@@ -158,13 +173,39 @@ export async function verifyEmail(_prev: AuthState, formData: FormData): Promise
     return { error: "An account with this email already exists. Try signing in." };
   }
 
-  const [user] = await db
-    .insert(users)
-    .values({ name: pending.name, email, passwordHash: pending.passwordHash })
-    .returning({ id: users.id });
-  await db.delete(emailVerifications).where(eq(emailVerifications.email, email));
+  // A sign-up started from an invite link. Older pending sign-ups without one are refused.
+  if (!pending.inviteId) return { error: "This sign-up is out of date. Use your invite link again." };
 
-  await startSession(user.id);
+  // Create the account and claim the invite in one transaction, so a link can be used only once.
+  const userId = await db.transaction(async (tx) => {
+    const [claimed] = await tx
+      .update(invites)
+      .set({ usedAt: new Date() })
+      .where(
+        and(
+          eq(invites.id, pending.inviteId!),
+          isNull(invites.usedAt),
+          gt(invites.expiresAt, new Date()),
+        ),
+      )
+      .returning({ id: invites.id });
+    if (!claimed) return null;
+
+    const [user] = await tx
+      .insert(users)
+      .values({ name: pending.name, email, passwordHash: pending.passwordHash })
+      .returning({ id: users.id });
+    await tx.update(invites).set({ usedById: user.id }).where(eq(invites.id, claimed.id));
+    await tx.delete(emailVerifications).where(eq(emailVerifications.email, email));
+    return user.id;
+  });
+
+  if (!userId) {
+    await db.delete(emailVerifications).where(eq(emailVerifications.email, email));
+    return { error: "This invite has already been used or has expired." };
+  }
+
+  await startSession(userId);
   redirect("/dashboard");
 }
 

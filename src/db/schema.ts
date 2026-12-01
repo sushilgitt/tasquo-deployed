@@ -21,6 +21,18 @@ export const users = pgTable("users", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+// Single-use invite links. Only a SHA-256 hash of the token is stored, never the token.
+// Each invite can be used once, to create one account.
+export const invites = pgTable("invites", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tokenHash: text("token_hash").notNull().unique(),
+  email: text("email"), // optional: if set, only this address can use the invite (stored lowercased)
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
+  usedById: uuid("used_by_id").references(() => users.id, { onDelete: "set null" }),
+});
+
 // A sign-up waiting for its email code. The account is only created (in `users`)
 // once the code is entered, so unverified emails never become accounts.
 export const emailVerifications = pgTable("email_verifications", {
@@ -31,6 +43,7 @@ export const emailVerifications = pgTable("email_verifications", {
   attempts: integer("attempts").notNull().default(0),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   lastSentAt: timestamp("last_sent_at", { withTimezone: true }).defaultNow().notNull(),
+  inviteId: uuid("invite_id").references(() => invites.id, { onDelete: "set null" }),
 });
 
 // Sessions store a SHA-256 hash of the cookie token, never the token itself.

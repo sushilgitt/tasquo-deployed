@@ -28,3 +28,5 @@ export async function findUsableInvite(token: string) {
 
   return invite ?? null;
 }
+
+export const INVITE_DAYS = 14;

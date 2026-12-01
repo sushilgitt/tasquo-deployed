@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { getCurrentUser } from "@/lib/auth";
+import { getAdmin } from "@/lib/admin";
 import { signOut } from "@/app/actions";
 
 const navItems = [
@@ -43,6 +44,9 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
               {label}
             </span>
           ))}
+          <Suspense fallback={null}>
+            <AdminNavItem />
+          </Suspense>
         </nav>
 
         <div className="mt-auto border-t border-zinc-100 p-3">
@@ -74,6 +78,22 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
         <main className="w-full flex-1 px-6 py-6">{children}</main>
       </div>
     </div>
+  );
+}
+
+// Shown only to admins. The invites page checks admin rights itself too.
+async function AdminNavItem() {
+  const admin = await getAdmin();
+  if (!admin) return null;
+
+  return (
+    <Link
+      href="/invites"
+      className="flex items-center gap-3 rounded-md px-3 py-2 text-sm text-zinc-700 hover:bg-zinc-100"
+    >
+      <span className="w-4 text-center text-zinc-500">✉</span>
+      Invites
+    </Link>
   );
 }
 

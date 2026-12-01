@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { randomInt } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { and, eq, gt, isNull, max, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
@@ -18,7 +18,8 @@ import {
 } from "@/db/schema";
 import { hashPassword, requireUser, startSession, endSession, verifyPassword } from "@/lib/auth";
 import { sendVerificationCode } from "@/lib/mail";
-import { findUsableInvite } from "@/lib/invite";
+import { findUsableInvite, hashInviteToken, INVITE_DAYS } from "@/lib/invite";
+import { getAdmin } from "@/lib/admin";
 import { assertMember, assertOwner, assertTaskMember, getProjectRole } from "@/lib/access";
 import { dateSchema, getOptional, getString, nameSchema, uuidSchema } from "@/lib/form";
 
@@ -522,4 +523,35 @@ export async function deleteComment(formData: FormData) {
 
   await db.delete(comments).where(eq(comments.id, id));
   refreshAll();
+}
+
+// ---------- Invites (admin only) ----------
+
+export type InviteState = { error?: string; token?: string; email?: string | null };
+
+export async function createInvite(_prev: InviteState, formData: FormData): Promise<InviteState> {
+  if (!(await getAdmin())) return { error: "Only the admin can create invites." };
+
+  const email = getString(formData, "email").toLowerCase();
+  if (email && !z.email().safeParse(email).success) {
+    return { error: "Enter a valid email address, or leave it blank for an invite anyone can use." };
+  }
+
+  // The token is returned once to the admin. Only its hash is stored.
+  const token = randomBytes(24).toString("base64url");
+  await db.insert(invites).values({
+    tokenHash: hashInviteToken(token),
+    email: email || null,
+    expiresAt: new Date(Date.now() + INVITE_DAYS * 24 * 60 * 60 * 1000),
+  });
+
+  revalidatePath("/invites");
+  return { token, email: email || null };
+}
+
+export async function revokeInvite(formData: FormData) {
+  if (!(await getAdmin())) return;
+  const id = requireUuid(getString(formData, "id"));
+  await db.delete(invites).where(eq(invites.id, id));
+  revalidatePath("/invites");
 }

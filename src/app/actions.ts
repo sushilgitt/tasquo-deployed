@@ -2,18 +2,24 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { and, eq, max } from "drizzle-orm";
+import { randomInt } from "node:crypto";
+import { and, eq, max, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { comments, projectMembers, projects, sections, tasks, users } from "@/db/schema";
+import { comments, emailVerifications, projectMembers, projects, sections, tasks, users } from "@/db/schema";
 import { hashPassword, requireUser, startSession, endSession, verifyPassword } from "@/lib/auth";
+import { sendVerificationCode } from "@/lib/mail";
 import { assertMember, assertOwner, assertTaskMember, getProjectRole } from "@/lib/access";
 import { dateSchema, getOptional, getString, nameSchema, uuidSchema } from "@/lib/form";
 
 // Auth forms return an error message for useActionState. Everything else throws
 // on bad input (shown as an error page) or redirects back with ?error=... for member actions.
 
-export type AuthState = { error?: string };
+export type AuthState = { error?: string; info?: string };
+
+const CODE_MINUTES = 10; // how long a verification code stays valid
+const RESEND_SECONDS = 60; // minimum wait between codes for one email
+const MAX_CODE_ATTEMPTS = 5; // wrong guesses allowed before a new code is needed
 
 const signUpSchema = z.object({
   name: z.string().trim().min(1, "Name is required").max(100, "Name is too long"),
@@ -56,13 +62,124 @@ export async function signUp(_prev: AuthState, formData: FormData): Promise<Auth
   const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
   if (existing) return { error: "An account with this email already exists. Try signing in." };
 
+  const [pending] = await db
+    .select({ lastSentAt: emailVerifications.lastSentAt })
+    .from(emailVerifications)
+    .where(eq(emailVerifications.email, email))
+    .limit(1);
+  if (pending && secondsSince(pending.lastSentAt) < RESEND_SECONDS) {
+    return { error: "We just sent you a code. Check your inbox, or wait a minute before trying again." };
+  }
+
+  // The account is created only after the code is entered on the next page.
+  const passwordHash = await hashPassword(password);
+  const sent = await issueCode({ email, name, passwordHash });
+  if (!sent.ok) return { error: sent.error };
+
+  redirect(`/verify-email?email=${encodeURIComponent(email)}`);
+}
+
+function secondsSince(date: Date): number {
+  return (Date.now() - date.getTime()) / 1000;
+}
+
+/**
+ * Creates a new 6-digit code, emails it, and stores its hash with the pending sign-up.
+ * The email goes out first, so a failed send leaves nothing stored.
+ */
+async function issueCode(pending: {
+  email: string;
+  name: string;
+  passwordHash: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
+
+  try {
+    await sendVerificationCode(pending.email, pending.name, code);
+  } catch (err) {
+    console.error("Failed to send verification email:", err);
+    return { ok: false, error: "We couldn't send the verification email. Please try again in a moment." };
+  }
+
+  const now = new Date();
+  const values = {
+    email: pending.email,
+    name: pending.name,
+    passwordHash: pending.passwordHash,
+    codeHash: await hashPassword(code),
+    attempts: 0,
+    expiresAt: new Date(now.getTime() + CODE_MINUTES * 60 * 1000),
+    lastSentAt: now,
+  };
+  await db
+    .insert(emailVerifications)
+    .values(values)
+    .onConflictDoUpdate({ target: emailVerifications.email, set: values });
+
+  return { ok: true };
+}
+
+export async function verifyEmail(_prev: AuthState, formData: FormData): Promise<AuthState> {
+  const email = getString(formData, "email").toLowerCase();
+  const code = getString(formData, "code");
+  if (!z.email().safeParse(email).success) return { error: "Start sign-up again." };
+  if (!/^\d{6}$/.test(code)) return { error: "Enter the 6-digit code from your email." };
+
+  const [pending] = await db
+    .select()
+    .from(emailVerifications)
+    .where(eq(emailVerifications.email, email))
+    .limit(1);
+  if (!pending) return { error: "No sign-up is waiting for this email. Create the account again." };
+  if (pending.expiresAt.getTime() < Date.now()) {
+    return { error: "This code has expired. Request a new one below." };
+  }
+  if (pending.attempts >= MAX_CODE_ATTEMPTS) {
+    return { error: "Too many wrong codes. Request a new one below." };
+  }
+
+  if (!(await verifyPassword(code, pending.codeHash))) {
+    await db
+      .update(emailVerifications)
+      .set({ attempts: sql`${emailVerifications.attempts} + 1` })
+      .where(eq(emailVerifications.email, email));
+    const left = MAX_CODE_ATTEMPTS - pending.attempts - 1;
+    return { error: `That code is incorrect. ${left} ${left === 1 ? "attempt" : "attempts"} left.` };
+  }
+
+  const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
+  if (existing) {
+    await db.delete(emailVerifications).where(eq(emailVerifications.email, email));
+    return { error: "An account with this email already exists. Try signing in." };
+  }
+
   const [user] = await db
     .insert(users)
-    .values({ name, email, passwordHash: await hashPassword(password) })
+    .values({ name: pending.name, email, passwordHash: pending.passwordHash })
     .returning({ id: users.id });
+  await db.delete(emailVerifications).where(eq(emailVerifications.email, email));
 
   await startSession(user.id);
   redirect("/dashboard");
+}
+
+export async function resendVerificationCode(_prev: AuthState, formData: FormData): Promise<AuthState> {
+  const email = getString(formData, "email").toLowerCase();
+  if (!z.email().safeParse(email).success) return { error: "Start sign-up again." };
+
+  const [pending] = await db
+    .select()
+    .from(emailVerifications)
+    .where(eq(emailVerifications.email, email))
+    .limit(1);
+  if (!pending) return { error: "No sign-up is waiting for this email. Create the account again." };
+  if (secondsSince(pending.lastSentAt) < RESEND_SECONDS) {
+    return { error: "Please wait a minute before requesting another code." };
+  }
+
+  const sent = await issueCode(pending);
+  if (!sent.ok) return { error: sent.error };
+  return { info: "A new code is on its way to your email." };
 }
 
 export async function signIn(_prev: AuthState, formData: FormData): Promise<AuthState> {

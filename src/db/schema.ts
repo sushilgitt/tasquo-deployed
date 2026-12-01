@@ -21,6 +21,18 @@ export const users = pgTable("users", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+// A sign-up waiting for its email code. The account is only created (in `users`)
+// once the code is entered, so unverified emails never become accounts.
+export const emailVerifications = pgTable("email_verifications", {
+  email: text("email").primaryKey(), // stored lowercased
+  name: text("name").notNull(),
+  passwordHash: text("password_hash").notNull(),
+  codeHash: text("code_hash").notNull(), // scrypt hash of the 6-digit code, never the code itself
+  attempts: integer("attempts").notNull().default(0),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  lastSentAt: timestamp("last_sent_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
 // Sessions store a SHA-256 hash of the cookie token, never the token itself.
 export const sessions = pgTable(
   "sessions",
